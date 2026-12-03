@@ -416,6 +416,10 @@ void test_thread_count_does_not_change_the_result(const TempDir& tmp) {
     CHECK(a.after().triangles == b.after().triangles);
     CHECK(a.after().vertices == b.after().vertices);
     CHECK(near(a.after().signed_volume_mm3, b.after().signed_volume_mm3, 1e-9));
+    // The files are the same byte for byte.
+    CHECK(a.out.size() == b.out.size());
+    for (size_t i = 0; i < a.out.size(); ++i) CHECK(a.out[i].v == b.out[i].v);
+    CHECK(a.res.output_sha256 == b.res.output_sha256);
 }
 
 void test_obj_input_and_audit_mode(const TempDir& tmp) {

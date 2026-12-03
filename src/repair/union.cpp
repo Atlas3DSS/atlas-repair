@@ -485,7 +485,8 @@ nlohmann::json union_pass(IndexedMesh& mesh, int threads, double merge_radius_mm
         Tri3f t;
         const uint32_t idx[3] = {a, b, c};
         for (int k = 0; k < 3; ++k) {
-            for (int axis = 0; axis < 3; ++axis) t.v[k][axis] = static_cast<float>(approx[idx[k]][axis]);
+            // Adding zero turns a negative zero into a positive one.
+            for (int axis = 0; axis < 3; ++axis) t.v[k][axis] = static_cast<float>(approx[idx[k]][axis]) + 0.0f;
         }
         kept.push_back(t);
     };
@@ -505,6 +506,19 @@ nlohmann::json union_pass(IndexedMesh& mesh, int threads, double merge_radius_mm
             emit(faces[f][0], faces[f][2], faces[f][1]);
         }
     }
+
+    // The arrangement numbers its points in the order its threads happened to produce
+    // them, so the faces come out in a different order on every run. Start each face at
+    // its smallest corner and sort the faces, which makes the output the same for any
+    // number of threads.
+    for (Tri3f& t : kept) {
+        int first = 0;
+        for (int k = 1; k < 3; ++k) {
+            if (t.v[k] < t.v[first]) first = k;
+        }
+        if (first != 0) t = Tri3f{{{t.v[first], t.v[(first + 1) % 3], t.v[(first + 2) % 3]}}};
+    }
+    oneapi::tbb::parallel_sort(kept.begin(), kept.end(), [](const Tri3f& x, const Tri3f& y) { return x.v < y.v; });
 
     // Rounding to float32 can collapse or flatten small faces; clean those up here. Any
     // intersections it introduced are found by the caller's audit.
