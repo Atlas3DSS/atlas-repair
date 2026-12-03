@@ -66,6 +66,9 @@ elseif(APPLE)
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.atlas3dss.atlas-repair"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        # CMake's own template leaves out NSHighResolutionCapable, without which the
+        # window is drawn at half resolution on Retina screens.
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
     )
 else()
     add_executable(AtlasRepair ${ATLAS_REPAIR_APP_SOURCES})
