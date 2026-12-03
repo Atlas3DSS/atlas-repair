@@ -26,7 +26,7 @@ Because Atlas Repair is free open-source software without a paid code-signing
 certificate, your operating system will ask once before running it:
 
 - **Windows:** When "Windows protected your PC" appears, click **More info**, then click **Run anyway**.
-- **macOS:** Right-click `AtlasRepair.app`, click **Open**, then confirm **Open** in the dialog.
+- **macOS (macOS 15 Sequoia and newer):** Double-click `AtlasRepair.app` once to trigger the warning, dismiss it, then open **System Settings > Privacy & Security**, scroll to **Security**, click **Open Anyway**, and confirm with your password or Touch ID. (On older macOS versions, Control-click `AtlasRepair.app` and click **Open**.)
 
 New to 3D mesh repair? Read the
 **[Full Illustrated Step-by-Step Guide (Windows, macOS & Linux)](docs/TUTORIAL.md)**

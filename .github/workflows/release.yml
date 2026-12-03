@@ -223,7 +223,7 @@ jobs:
 
           These free GPL-3.0-or-later binaries are not code-signed:
           - **Windows SmartScreen:** click **More info**, then **Run anyway**.
-          - **macOS Gatekeeper:** right-click `AtlasRepair.app`, click **Open**, then confirm **Open**.
+          - **macOS Gatekeeper (macOS 15+):** open `AtlasRepair.app` once, dismiss the warning, then open **System Settings > Privacy & Security > Security** and click **Open Anyway**.
           EOF
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber

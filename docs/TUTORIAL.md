@@ -35,9 +35,12 @@ first time you launch it:
 - **Windows:** If a blue dialog says **"Windows protected your PC"**, click
   **More info**, then click **Run anyway**. You will not see this warning again
   for the same file.
-- **macOS:** If macOS says the app cannot be opened because the developer cannot
-  be verified, **right-click** (or Control-click) `AtlasRepair.app`, click
-  **Open**, and click **Open** in the confirmation prompt.
+- **macOS:** On macOS 15 Sequoia and newer, Apple removed the right-click **Open**
+  shortcut for unnotarized apps. Double-click `AtlasRepair.app` once to see the
+  blocked dialog and click **Done**, then open **Apple menu > System Settings >
+  Privacy & Security**, scroll down to the **Security** section, click **Open
+  Anyway**, and confirm with your login password or Touch ID. (On macOS 14 and
+  earlier, Control-click `AtlasRepair.app` and choose **Open**.)
 
 You can verify any downloaded file against the `SHA256SUMS.txt` file attached to
 each GitHub Release before running it.
