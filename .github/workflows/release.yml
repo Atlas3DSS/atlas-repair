@@ -7,9 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -89,7 +87,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build xorg-dev libboost-dev
+            build-essential cmake ninja-build xorg-dev libboost-dev \
+            xvfb mesa-utils libgl1-mesa-dri
 
       - name: Configure and build (portable, no GMP)
         run: |
@@ -100,14 +99,16 @@ jobs:
             -DATLAS_REPAIR_BUILD_TESTS=ON
           cmake --build build --parallel
 
-      - name: Run CTest, CLI smoke test, and portability check
+      - name: Run CTest, CLI/GUI smoke tests, and portability check
         run: |
           set -euo pipefail
           ctest --test-dir build --output-on-failure
-          mkdir -p /tmp/atlas-samples
+          mkdir -p /tmp/atlas-samples /tmp/atlas-shots-broken /tmp/atlas-shots-supported
           ./build/atlas-repair-samples /tmp/atlas-samples
           ./build/atlas-repair /tmp/atlas-samples/sample_broken.stl --mode auto -o /tmp/atlas-samples/broken_out.stl
           ./build/atlas-repair /tmp/atlas-samples/sample_supported.stl --mode union -o /tmp/atlas-samples/supported_out.stl
+          xvfb-run -a -s "-screen 0 1280x960x24" ./build/app/AtlasRepair --selftest /tmp/atlas-samples/sample_broken.stl --preset broken --shots /tmp/atlas-shots-broken
+          xvfb-run -a -s "-screen 0 1280x960x24" ./build/app/AtlasRepair --selftest /tmp/atlas-samples/sample_supported.stl --preset supported --shots /tmp/atlas-shots-supported
           for bin in build/atlas-repair build/app/AtlasRepair; do
             if ldd "$bin" | grep -iE 'libgmp|libmpfr'; then
               echo "ERROR: $bin dynamically links GMP/MPFR"
@@ -177,6 +178,10 @@ jobs:
     name: Generate checksums, attest provenance, and publish release
     needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
