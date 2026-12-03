@@ -1,0 +1,9 @@
+/build*/
+/out/
+/dist/
+*.stl
+*.obj
+*.3mf
+CMakeUserPresets.json
+.vscode/
+.idea/
