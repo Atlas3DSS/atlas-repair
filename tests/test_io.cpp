@@ -1,7 +1,9 @@
 #include "atlas_repair/io.hpp"
 #include "atlas_repair/types.hpp"
+#include "io/io_internal.hpp"
 
 #include <bit>
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -285,6 +287,81 @@ void test_ascii_stl_including_mod50_collision(const TempDir& tmp) {
     CHECK(soup.raw_triangles[1].v[2][2] == -3.0f);
 }
 
+void test_decimal_number_parsing() {
+    using atlas_repair::detail::parse_double;
+    using atlas_repair::detail::parse_double_portable;
+    using atlas_repair::detail::parse_float32_via_f64;
+
+    struct Case {
+        const char* text;
+        int consumed; // -1: not a number
+        double value;
+    };
+    const double inf = std::numeric_limits<double>::infinity();
+    const Case cases[] = {
+        {"1.5", 3, 1.5},          {"-0.0", 4, -0.0},        {"2.5e+00x", 7, 2.5},  {"1e", 1, 1.0},
+        {"1e+", 1, 1.0},          {"1.", 2, 1.0},           {".5", 2, 0.5},        {"0x10", 1, 0.0},
+        {"1,5", 1, 1.0},          {"12 34", 2, 12.0},       {"1E3", 3, 1000.0},    {"-7.25e-1 ", 8, -0.725},
+        {"1.29411757", 10, 1.29411757}, {"1e-50", 5, 1e-50}, {"1e-400", 6, 0.0},   {"1e999", 5, inf},
+        {"-1e999", 6, -inf},      {"inf", 3, inf},          {"-Infinity", 9, -inf},
+        {".", -1, 0.0},           {"-", -1, 0.0},           {"abc", -1, 0.0},      {"", -1, 0.0},
+        {"e5", -1, 0.0},          {"+1", -1, 0.0},
+    };
+    // Both routes must agree on every platform; only one of them is used in a given build.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const Case& c : cases) {
+            const char* begin = c.text;
+            const char* end = begin + std::strlen(begin);
+            double value = 123.0;
+            const char* stop = pass == 0 ? parse_double(begin, end, value) : parse_double_portable(begin, end, value);
+            if (c.consumed < 0) {
+                CHECK(stop == nullptr);
+                continue;
+            }
+            CHECK(stop == begin + c.consumed);
+            CHECK(std::bit_cast<uint64_t>(value) == std::bit_cast<uint64_t>(c.value));
+        }
+    }
+    double not_a_number = 0.0;
+    const char nan_text[] = "nan";
+    CHECK(parse_double(nan_text, nan_text + 3, not_a_number) == nan_text + 3 && std::isnan(not_a_number));
+    CHECK(parse_double_portable(nan_text, nan_text + 3, not_a_number) == nan_text + 3 && std::isnan(not_a_number));
+
+    // A number longer than the parser's stack buffer.
+    const std::string long_text = "0." + std::string(300, '0') + "125e301";
+    double long_value = 0.0;
+    CHECK(parse_double_portable(long_text.data(), long_text.data() + long_text.size(), long_value) ==
+          long_text.data() + long_text.size());
+    CHECK(long_value == 1.25);
+
+    // The leading plus sign and the float32 conversion belong to the wrapper.
+    const char plus_text[] = "  +1.29411757 rest";
+    const char* p = plus_text;
+    float f = 0.0f;
+    CHECK(parse_float32_via_f64(p, plus_text + std::strlen(plus_text), f));
+    CHECK(std::bit_cast<uint32_t>(f) == 0x3fa5a5a5u);
+    CHECK(std::string(p) == " rest");
+    const char bad_text[] = "+-1";
+    p = bad_text;
+    CHECK(!parse_float32_via_f64(p, bad_text + 3, f));
+    CHECK(p == bad_text);
+
+    // A locale that writes the decimal point as a comma must not change the result.
+    const std::string saved = std::setlocale(LC_NUMERIC, nullptr);
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "German_Germany.1252", "de-DE"}) {
+        if (!std::setlocale(LC_NUMERIC, name)) continue;
+        if (std::string(std::localeconv()->decimal_point) == ",") {
+            const char text[] = "3.75e1,";
+            double value = 0.0;
+            CHECK(parse_double(text, text + 7, value) == text + 6 && value == 37.5);
+            CHECK(parse_double_portable(text, text + 7, value) == text + 6 && value == 37.5);
+            std::cout << "decimal parsing checked under locale " << name << "\n";
+            break;
+        }
+    }
+    std::setlocale(LC_NUMERIC, saved.c_str());
+}
+
 void test_obj_ngon_negative_indices_and_continuations(const TempDir& tmp) {
     // Tests:
     // - `v x y z`, `v x y z w`, `v x y z r g b` (ZBrush polypaint)
@@ -374,6 +451,7 @@ int main() {
     test_binary_stl_roundtrip_bit_identity(tmp);
     test_malformed_binary_stl_recovery(tmp);
     test_ascii_stl_including_mod50_collision(tmp);
+    test_decimal_number_parsing();
     test_obj_ngon_negative_indices_and_continuations(tmp);
     test_invalid_inputs_rejected(tmp);
     std::cout << "[test_io] passed\n";
