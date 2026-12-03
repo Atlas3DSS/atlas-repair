@@ -40,7 +40,8 @@ inline Epick::Point_3 to_point(const Vec3f& p) {
 
 } // namespace
 
-Deviation measure_deviation(const std::vector<Tri3f>& input, const IndexedMesh& output, bool measure_input_outside) {
+Deviation measure_deviation(const std::vector<Tri3f>& input, const IndexedMesh& output, bool measure_input_outside,
+                            const std::vector<Vec3f>* patch_vertices) {
     Deviation result;
     std::vector<Triangle> triangles;
     triangles.reserve(input.size());
@@ -59,6 +60,16 @@ Deviation measure_deviation(const std::vector<Tri3f>& input, const IndexedMesh& 
 
     const size_t nv = output.vertices.size();
     const size_t nf = output.faces.size();
+
+    // Output vertices that a hole patch put there, found by position.
+    std::vector<uint8_t> in_patch(nv, 0);
+    if (patch_vertices != nullptr && !patch_vertices->empty()) {
+        std::vector<Vec3f> sorted = *patch_vertices;
+        std::sort(sorted.begin(), sorted.end());
+        for (size_t i = 0; i < nv; ++i) {
+            in_patch[i] = std::binary_search(sorted.begin(), sorted.end(), output.vertices[i]) ? 1 : 0;
+        }
+    }
     auto sample = [&](size_t i) {
         if (i < nv) {
             return to_point(output.vertices[i]);
@@ -77,7 +88,7 @@ Deviation measure_deviation(const std::vector<Tri3f>& input, const IndexedMesh& 
             for (size_t i = r.begin(); i != r.end(); ++i) {
                 const double sq = tree.squared_distance(sample(i));
                 acc.max_sq = std::max(acc.max_sq, sq);
-                if (i < nv) acc.max_vertex_sq = std::max(acc.max_vertex_sq, sq);
+                if (i < nv && !in_patch[i]) acc.max_vertex_sq = std::max(acc.max_vertex_sq, sq);
                 acc.sum_sq += sq;
             }
             return acc;

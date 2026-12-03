@@ -7,9 +7,10 @@ namespace atlas_repair::repair {
 
 // Standard repair. Cancels duplicate faces, removes collinear faces, makes face
 // orientation consistent, caps every open boundary loop and turns shells that are
-// inside-out the right way round. Existing vertices are never moved.
-// Returns what was changed.
-nlohmann::json heal(IndexedMesh& mesh, int threads);
+// inside-out the right way round. Existing vertices are never moved. A patch over a
+// hole with a curved rim has vertices of its own; their positions are appended to
+// `added_vertices`. Returns what was changed.
+nlohmann::json heal(IndexedMesh& mesh, int threads, std::vector<Vec3f>* added_vertices = nullptr);
 
 // One pass of the exact union. Builds the exact arrangement of all faces, computes the
 // winding number of every region and keeps the faces separating winding <= 0 from
@@ -36,9 +37,8 @@ nlohmann::json remove_shells(IndexedMesh& mesh, double dust_volume_mm3, bool all
 struct Deviation {
     double max_mm = 0.0;        // output surface (vertices and face centroids) to input surface
     double rms_mm = 0.0;
-    double max_vertex_mm = 0.0; // output vertices only: how far existing surface was moved.
-                                // A patch closing a hole has its corners on the old surface,
-                                // so it shows in max_mm but not here.
+    double max_vertex_mm = 0.0; // output vertices other than those a hole patch added: how far
+                                // existing surface was moved. A patch shows in max_mm only.
     uint64_t samples = 0;
     // Input sample points (vertices and face centroids) that ended up more than 0.01 mm
     // outside the output solid, and how far the farthest one is from the output surface. Geometry with no thickness
@@ -49,6 +49,8 @@ struct Deviation {
 
 // `measure_input_outside` adds the two input-side fields; it only makes sense when the
 // output is a closed surface.
-Deviation measure_deviation(const std::vector<Tri3f>& input, const IndexedMesh& output, bool measure_input_outside);
+// `patch_vertices` are the positions heal() reported as added.
+Deviation measure_deviation(const std::vector<Tri3f>& input, const IndexedMesh& output, bool measure_input_outside,
+                            const std::vector<Vec3f>* patch_vertices = nullptr);
 
 } // namespace atlas_repair::repair

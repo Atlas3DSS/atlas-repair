@@ -178,6 +178,7 @@ add_library(atlasrepair STATIC
     src/pipeline/pipeline.cpp
     src/repair/contacts.cpp
     src/repair/deviation.cpp
+    src/repair/fill.cpp
     src/repair/heal.cpp
     src/repair/mesh.cpp
     src/repair/union.cpp

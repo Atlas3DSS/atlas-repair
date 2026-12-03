@@ -51,8 +51,9 @@ non-manifold edges remain after the first pass.
 ![Comparison of Fix Broken Model and Fix Pre-Supported STL modes](docs/images/modes_comparison.png)
 
 - **Fix Broken Model** (`--mode auto`): removes duplicate and zero-area faces,
-  makes face orientation consistent, closes every hole with a flat patch, and
-  turns inside-out shells outward. Existing vertices are not moved. If
+  makes face orientation consistent, closes every hole, and turns inside-out
+  shells outward. A hole whose rim lies in a plane gets a flat cap; a hole with
+  a curved rim gets a smooth patch. Existing vertices are not moved. If
   self-intersections or non-manifold edges remain, it continues automatically
   with the exact union.
 - **Fix Pre-Supported STL** (`--mode union`): runs the cleanup above, then
@@ -86,8 +87,11 @@ non-manifold edges remain after the first pass.
   unless you tick **Fill sealed hollow spaces inside the model** under
   **Advanced** (or pass `--fill-cavities`). Detached shells smaller than
   `0.001 mm³` are always removed.
-- **Flat hole patches only:** Open holes are closed with flat triangulated
-  patches. A large missing sculpted region is sealed flat, not resculpted.
+- **Hole patches are smooth, not sculpted:** A hole with a planar rim is closed
+  flat, because such a rim is usually a cut or a base. A hole with a curved rim
+  is closed with a smooth surface that continues the slope of the model around
+  it where the model runs on into the hole. Missing detail is not recreated. A
+  hole that wraps most of the way around a part is bridged, not rebuilt.
 - **Scope:** Atlas Repair does not thicken thin walls, generate supports,
   decimate, or smooth meshes.
 - **Memory and hardware tested:** The entire mesh is held in RAM during repair.

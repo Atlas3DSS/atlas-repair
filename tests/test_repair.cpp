@@ -422,6 +422,291 @@ void test_thread_count_does_not_change_the_result(const TempDir& tmp) {
     CHECK(a.res.output_sha256 == b.res.output_sha256);
 }
 
+// --- Holes with curved rims -------------------------------------------------------------
+
+// A solid of revolution-like "puck": a top surface z = height(x, y) over the ring between
+// radius 10 and 20, a wall down to z = -10 and a flat bottom. The middle of the top is
+// missing, which leaves one hole with `k` edges whose rim follows the top surface.
+template <class Height>
+Tris make_puck_with_hole(int k, Height height, P shift = P{0, 0, 0}) {
+    std::vector<double> radii{10.0};
+    for (double step = 2.0 * kPi * 10.0 / k; radii.back() + step < 20.0 - 1e-9; step *= 1.6) radii.push_back(radii.back() + step);
+    radii.push_back(20.0);
+    auto top = [&](size_t ring, int i) {
+        const double a = 2.0 * kPi * (i % k) / k;
+        const double x = radii[ring] * std::cos(a), y = radii[ring] * std::sin(a);
+        return P{static_cast<float>(x + shift[0]), static_cast<float>(y + shift[1]), static_cast<float>(height(x, y) + shift[2])};
+    };
+    Tris out;
+    for (size_t ring = 0; ring + 1 < radii.size(); ++ring) {
+        for (int i = 0; i < k; ++i) {
+            out.push_back(tri(top(ring, i), top(ring + 1, i), top(ring + 1, i + 1)));
+            out.push_back(tri(top(ring, i), top(ring + 1, i + 1), top(ring, i + 1)));
+        }
+    }
+    const size_t last = radii.size() - 1;
+    auto low = [&](int i) {
+        P p = top(last, i);
+        p[2] = -10.0f + shift[2];
+        return p;
+    };
+    const P centre{shift[0], shift[1], -10.0f + shift[2]};
+    for (int i = 0; i < k; ++i) {
+        out.push_back(tri(top(last, i), low(i), low(i + 1)));
+        out.push_back(tri(top(last, i), low(i + 1), top(last, i + 1)));
+        out.push_back(tri(centre, low(i + 1), low(i)));
+    }
+    return out;
+}
+
+// An upright tube of radius 10, closed at the bottom, whose open top rim rises and falls.
+Tris make_tube_with_wavy_rim(int k, P shift = P{0, 0, 0}) {
+    auto at = [&](int i, bool upper) {
+        const double a = 2.0 * kPi * (i % k) / k;
+        const double z = upper ? 10.0 + 2.0 * std::sin(4.0 * a) : 0.0;
+        return P{static_cast<float>(10.0 * std::cos(a) + shift[0]), static_cast<float>(10.0 * std::sin(a) + shift[1]),
+                 static_cast<float>(z + shift[2])};
+    };
+    const P centre{shift[0], shift[1], shift[2]};
+    Tris out;
+    for (int i = 0; i < k; ++i) {
+        out.push_back(tri(at(i, false), at(i + 1, false), at(i + 1, true)));
+        out.push_back(tri(at(i, false), at(i + 1, true), at(i, true)));
+        out.push_back(tri(centre, at(i + 1, false), at(i, false)));
+    }
+    return out;
+}
+
+// A closed cylinder of radius 10 with a window in its wall that runs three quarters of
+// the way round. No plane sees the whole rim of that window without it folding over.
+Tris make_cylinder_with_wrapped_window(int n, P shift = P{0, 0, 0}) {
+    const double zs[] = {0.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 30.0};
+    const int rows = 7;
+    auto at = [&](int i, double z) {
+        const double a = 2.0 * kPi * (i % n) / n;
+        return P{static_cast<float>(10.0 * std::cos(a) + shift[0]), static_cast<float>(10.0 * std::sin(a) + shift[1]),
+                 static_cast<float>(z + shift[2])};
+    };
+    Tris out;
+    for (int j = 0; j < rows; ++j) {
+        for (int i = 0; i < n; ++i) {
+            if (j >= 1 && j <= 5 && i < (3 * n) / 4) continue;
+            out.push_back(tri(at(i, zs[j]), at(i + 1, zs[j]), at(i + 1, zs[j + 1])));
+            out.push_back(tri(at(i, zs[j]), at(i + 1, zs[j + 1]), at(i, zs[j + 1])));
+        }
+    }
+    const P bottom{shift[0], shift[1], shift[2]}, top{shift[0], shift[1], static_cast<float>(30.0 + shift[2])};
+    for (int i = 0; i < n; ++i) {
+        out.push_back(tri(bottom, at(i + 1, 0.0), at(i, 0.0)));
+        out.push_back(tri(top, at(i, 30.0), at(i + 1, 30.0)));
+    }
+    return out;
+}
+
+double dome_height(double x, double y) { return std::sqrt(1600.0 - (x - 12.0) * (x - 12.0) - y * y) - 30.0; }
+double saddle_height(double x, double y) { return 0.02 * (x * x - y * y); }
+double centred_dome_height(double x, double y) { return std::sqrt(1600.0 - x * x - y * y) - 30.0; }
+
+// How the standard step closed the holes.
+uint64_t fills(const Run& r, const char* method) {
+    uint64_t total = 0;
+    for (const StepRecord& step : r.res.steps) {
+        if (step.name == "standard" && step.changed.contains("fill_methods")) {
+            total += step.changed["fill_methods"].value(method, uint64_t{0});
+        }
+    }
+    return total;
+}
+
+uint64_t step_total(const Run& r, const char* key) {
+    uint64_t total = 0;
+    for (const StepRecord& step : r.res.steps) {
+        if (step.name == "standard") total += step.changed.value(key, uint64_t{0});
+    }
+    return total;
+}
+
+std::array<P, 3> rotated_to_smallest(const Tri3f& t) {
+    int first = 0;
+    for (int c = 1; c < 3; ++c) {
+        if (t.v[c] < t.v[first]) first = c;
+    }
+    return {t.v[first], t.v[(first + 1) % 3], t.v[(first + 2) % 3]};
+}
+
+// The triangles of `output` that are not in `input`; fails if an input triangle is gone.
+Tris added_triangles(const Tris& input, const Tris& output) {
+    std::vector<std::array<P, 3>> in;
+    for (const Tri3f& t : input) in.push_back(rotated_to_smallest(t));
+    std::sort(in.begin(), in.end());
+    Tris added;
+    size_t kept = 0;
+    for (const Tri3f& t : output) {
+        if (std::binary_search(in.begin(), in.end(), rotated_to_smallest(t))) {
+            ++kept;
+        } else {
+            added.push_back(t);
+        }
+    }
+    CHECK(kept == input.size());
+    return added;
+}
+
+template <class Height>
+double largest_distance_above_or_below(const Tris& patch, Height height) {
+    double worst = 0.0;
+    for (const Tri3f& t : patch) {
+        double cx = 0, cy = 0, cz = 0;
+        for (const P& p : t.v) {
+            worst = std::max(worst, std::fabs(p[2] - height(p[0], p[1])));
+            cx += p[0] / 3.0;
+            cy += p[1] / 3.0;
+            cz += p[2] / 3.0;
+        }
+        worst = std::max(worst, std::fabs(cz - height(cx, cy)));
+    }
+    return worst;
+}
+
+double smallest_angle_deg(const Tris& patch) {
+    double smallest = 180.0;
+    for (const Tri3f& t : patch) {
+        for (int c = 0; c < 3; ++c) {
+            double u[3], w[3], uu = 0, ww = 0, uw = 0;
+            for (int a = 0; a < 3; ++a) {
+                u[a] = static_cast<double>(t.v[(c + 1) % 3][a]) - t.v[c][a];
+                w[a] = static_cast<double>(t.v[(c + 2) % 3][a]) - t.v[c][a];
+                uu += u[a] * u[a];
+                ww += w[a] * w[a];
+                uw += u[a] * w[a];
+            }
+            smallest = std::min(smallest, std::acos(std::clamp(uw / std::sqrt(uu * ww), -1.0, 1.0)) * 180.0 / kPi);
+        }
+    }
+    return smallest;
+}
+
+void test_curved_hole_continues_the_surface(const TempDir& tmp) {
+    // The rim lies on a sphere and on a saddle. The surface around it runs on into the
+    // hole, so the patch should follow it instead of cutting straight across.
+    {
+        const Tris input = make_puck_with_hole(96, dome_height);
+        const Run r = run(tmp, input, Mode::Standard);
+        CHECK(r.before().open_edges == 96);
+        CHECK(r.res.exit_code == 0 && r.res.clean);
+        CHECK(fills(r, "plate") == 1);
+        CHECK(step_total(r, "fill_vertices_added") > 96);
+        CHECK(r.res.surface_moved_max_mm == 0.0);
+        const Tris patch = added_triangles(input, r.out);
+        CHECK(patch.size() == r.out.size() - input.size());
+        // Cutting straight across leaves the sphere by 1.19 mm.
+        CHECK(largest_distance_above_or_below(patch, dome_height) < 0.2);
+        CHECK(smallest_angle_deg(patch) > 10.0);
+    }
+    {
+        const Tris input = make_puck_with_hole(96, saddle_height);
+        const Run r = run(tmp, input, Mode::Standard);
+        CHECK(r.res.exit_code == 0 && r.res.clean);
+        CHECK(fills(r, "plate") == 1);
+        CHECK(largest_distance_above_or_below(added_triangles(input, r.out), saddle_height) < 0.1);
+    }
+}
+
+void test_planar_rim_is_closed_flat(const TempDir& tmp) {
+    // The same sphere, but the hole is centred on its axis, so the rim is a planar
+    // circle. A planar rim is a cut or a base and gets a flat cap without new vertices.
+    const Tris input = make_puck_with_hole(96, centred_dome_height);
+    const Run r = run(tmp, input, Mode::Standard);
+    CHECK(r.res.exit_code == 0 && r.res.clean);
+    CHECK(fills(r, "flat") == 1);
+    CHECK(step_total(r, "fill_vertices_added") == 0);
+    const Tris patch = added_triangles(input, r.out);
+    CHECK(patch.size() == 94);
+    const float rim_height = static_cast<float>(centred_dome_height(10.0, 0.0));
+    for (const Tri3f& t : patch) {
+        for (const P& p : t.v) CHECK(std::fabs(p[2] - rim_height) < 1e-4f);
+    }
+}
+
+void test_rim_on_upright_walls_gets_a_membrane(const TempDir& tmp) {
+    // The walls meet the opening at a right angle, so there is no slope to continue.
+    // The patch then passes through the rim only and stays between its low and high points.
+    const Tris input = make_tube_with_wavy_rim(96);
+    const Run r = run(tmp, input, Mode::Standard);
+    CHECK(r.res.exit_code == 0 && r.res.clean);
+    CHECK(fills(r, "membrane") == 1);
+    CHECK(r.res.surface_moved_max_mm == 0.0);
+    for (const Tri3f& t : added_triangles(input, r.out)) {
+        for (const P& p : t.v) CHECK(p[2] >= 8.0f - 1e-4f && p[2] <= 12.0f + 1e-4f);
+    }
+}
+
+void test_wrapped_hole(const TempDir& tmp) {
+    // Up to a few thousand edges the rim is bridged by the triangulation of least area,
+    // which here puts the missing piece of wall back.
+    {
+        const Tris input = make_cylinder_with_wrapped_window(64);
+        const Run r = run(tmp, input, Mode::Standard);
+        CHECK(r.before().open_edges == 2 * 48 + 2 * 5);
+        CHECK(r.res.exit_code == 0 && r.res.clean);
+        CHECK(fills(r, "search") == 1);
+        CHECK(step_total(r, "fill_vertices_added") == 0);
+        for (const Tri3f& t : added_triangles(input, r.out)) {
+            for (const P& p : t.v) CHECK(near(std::hypot(p[0], p[1]), 10.0, 1e-4));
+        }
+    }
+    // Longer rims are unrolled onto a disc and closed with a membrane, which stays
+    // within the rim's convex hull and so inside the cylinder.
+    {
+        const Tris input = make_cylinder_with_wrapped_window(2048);
+        const Run r = run(tmp, input, Mode::Standard);
+        CHECK(r.before().open_edges == 2 * 1536 + 2 * 5);
+        CHECK(r.res.exit_code == 0 && r.res.clean);
+        CHECK(fills(r, "unrolled") == 1);
+        CHECK(r.res.surface_moved_max_mm == 0.0);
+        for (const Tri3f& t : added_triangles(input, r.out)) {
+            for (const P& p : t.v) CHECK(std::hypot(p[0], p[1]) <= 10.0 + 1e-4);
+        }
+    }
+}
+
+void test_patch_that_would_cross_the_model_is_not_used(const TempDir& tmp) {
+    // A bar hangs through the middle of the hole. Any surface across the hole crosses
+    // it, so the smooth patch is refused and the hole is closed the plain way; the
+    // crossing is then left for the union to resolve.
+    Tris input = make_puck_with_hole(96, saddle_height);
+    append(input, make_box(-1, -1, -5, 1, 1, 5));
+    const Run standard = run(tmp, input, Mode::Standard);
+    CHECK(standard.after().open_edges == 0);
+    CHECK(step_total(standard, "fill_chart_patches_rejected") >= 1);
+    CHECK(fills(standard, "search") == 1);
+    CHECK(fills(standard, "plate") == 0 && fills(standard, "membrane") == 0);
+    CHECK(standard.after().self_intersecting_pairs > 0);
+    const Run automatic = run(tmp, input, Mode::Auto);
+    CHECK(automatic.res.exit_code == 0 && automatic.res.clean);
+}
+
+void test_hole_fill_does_not_depend_on_thread_count(const TempDir& tmp) {
+    Tris scene = make_puck_with_hole(96, dome_height);
+    append(scene, make_puck_with_hole(80, saddle_height, P{50, 0, 0}));
+    append(scene, make_puck_with_hole(64, centred_dome_height, P{100, 0, 0}));
+    append(scene, make_tube_with_wavy_rim(72, P{0, 50, 0}));
+    append(scene, make_cylinder_with_wrapped_window(64, P{50, 50, 0}));
+    append(scene, make_cylinder_with_wrapped_window(2048, P{0, 100, 0}));
+    Tris cube = make_box(90, 40, 0, 110, 60, 20);
+    cube.erase(cube.begin() + 2, cube.begin() + 4);
+    append(scene, cube);
+    const Run one = run(tmp, scene, Mode::Standard, 1);
+    const Run many = run(tmp, scene, Mode::Standard, 8);
+    CHECK(one.res.exit_code == 0 && many.res.exit_code == 0);
+    CHECK(one.res.holes_closed == 7 && many.res.holes_closed == 7);
+    CHECK(fills(one, "plate") == 2 && fills(one, "flat") == 1 && fills(one, "membrane") == 1 &&
+          fills(one, "unrolled") == 1 && fills(one, "search") == 2);
+    CHECK(one.out.size() == many.out.size());
+    for (size_t i = 0; i < one.out.size(); ++i) CHECK(one.out[i].v == many.out[i].v);
+    CHECK(one.res.output_sha256 == many.res.output_sha256);
+}
+
 void test_obj_input_and_audit_mode(const TempDir& tmp) {
     const auto obj = tmp.dir / "quads.obj";
     {
@@ -476,6 +761,12 @@ int main() {
     test_overlapping_spheres(tmp);
     test_self_intersecting_shell(tmp);
     test_thread_count_does_not_change_the_result(tmp);
+    test_curved_hole_continues_the_surface(tmp);
+    test_planar_rim_is_closed_flat(tmp);
+    test_rim_on_upright_walls_gets_a_membrane(tmp);
+    test_wrapped_hole(tmp);
+    test_patch_that_would_cross_the_model_is_not_used(tmp);
+    test_hole_fill_does_not_depend_on_thread_count(tmp);
     test_obj_input_and_audit_mode(tmp);
     std::cout << "[test_repair] passed\n";
     return 0;

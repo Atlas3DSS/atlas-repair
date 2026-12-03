@@ -1,11 +1,10 @@
 #include "repair.hpp"
 
+#include "fill.hpp"
 #include "winding.hpp"
 
 #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
-#include <CGAL/Polygon_mesh_processing/triangulate_hole.h>
-#include <CGAL/utility.h>
 
 #include <algorithm>
 #include <cmath>
@@ -111,84 +110,11 @@ uint64_t orient_consistently(IndexedMesh& mesh) {
     return flipped_total;
 }
 
-struct CapStats {
-    uint64_t loops = 0;
-    uint64_t faces_added = 0;
-    uint64_t largest_loop_edges = 0;
-    double largest_loop_span_mm = 0.0;
-    uint64_t fan_vertices_added = 0;
-};
-
-double loop_span(const IndexedMesh& mesh, const std::vector<uint32_t>& loop) {
-    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
-    for (uint32_t v : loop) {
-        for (int k = 0; k < 3; ++k) {
-            lo[k] = std::min(lo[k], static_cast<double>(mesh.vertices[v][k]));
-            hi[k] = std::max(hi[k], static_cast<double>(mesh.vertices[v][k]));
-        }
-    }
-    return std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) +
-                     (hi[2] - lo[2]) * (hi[2] - lo[2]));
-}
-
-void cap_loop(IndexedMesh& mesh, const std::vector<uint32_t>& loop, CapStats& stats) {
-    const size_t k = loop.size();
-    ++stats.loops;
-    if (k > stats.largest_loop_edges) stats.largest_loop_edges = k;
-    stats.largest_loop_span_mm = std::max(stats.largest_loop_span_mm, loop_span(mesh, loop));
-
-    if (k == 3) {
-        mesh.faces.push_back(Face{loop[0], loop[1], loop[2]});
-        ++stats.faces_added;
-        return;
-    }
-
-    // Triangulating the loop itself adds no vertices. Very long loops skip it because
-    // the search is superlinear.
-    constexpr size_t kMaxTriangulatedLoop = 50000;
-    if (k <= kMaxTriangulatedLoop) {
-        try {
-            std::vector<Epick::Point_3> polyline;
-            polyline.reserve(k);
-            for (uint32_t v : loop) {
-                polyline.emplace_back(mesh.vertices[v][0], mesh.vertices[v][1], mesh.vertices[v][2]);
-            }
-            std::vector<CGAL::Triple<int, int, int>> patch;
-            CGAL::Polygon_mesh_processing::triangulate_hole_polyline(
-                polyline, std::back_inserter(patch),
-                CGAL::parameters::use_2d_constrained_delaunay_triangulation(true));
-            if (patch.size() == k - 2) {
-                for (const auto& t : patch) {
-                    mesh.faces.push_back(Face{loop[t.first], loop[t.second], loop[t.third]});
-                }
-                stats.faces_added += patch.size();
-                return;
-            }
-        } catch (const std::exception&) {
-            // Fall through to the fan.
-        }
-    }
-
-    double c[3] = {0.0, 0.0, 0.0};
-    for (uint32_t v : loop) {
-        for (int a = 0; a < 3; ++a) c[a] += static_cast<double>(mesh.vertices[v][a]);
-    }
-    const uint32_t centre = static_cast<uint32_t>(mesh.vertices.size());
-    mesh.vertices.push_back(Vec3f{static_cast<float>(c[0] / k), static_cast<float>(c[1] / k),
-                                  static_cast<float>(c[2] / k)});
-    ++stats.fan_vertices_added;
-    for (size_t i = 0; i < k; ++i) {
-        mesh.faces.push_back(Face{loop[i], loop[(i + 1) % k], centre});
-    }
-    stats.faces_added += k;
-}
-
 // A surface encloses a well-defined region only if every edge is traversed equally
 // often in both directions. The edges where that fails form closed directed loops
 // (each face contributes a closed cycle, so the leftover has no end points). Each
 // loop is capped with a patch that traverses it the missing way.
-CapStats cap_boundary_loops(IndexedMesh& mesh) {
-    CapStats stats;
+FillStats cap_boundary_loops(IndexedMesh& mesh, int threads, std::vector<Vec3f>* added_vertices) {
     const std::vector<HalfEdge> hes = sorted_half_edges(mesh);
 
     std::unordered_map<uint32_t, std::vector<uint32_t>> out; // missing half-edges: from -> to
@@ -206,7 +132,7 @@ CapStats cap_boundary_loops(IndexedMesh& mesh) {
         i = j;
     }
     if (out.empty()) {
-        return stats;
+        return FillStats{};
     }
 
     std::vector<uint32_t> starts;
@@ -246,12 +172,7 @@ CapStats cap_boundary_loops(IndexedMesh& mesh) {
         }
     }
 
-    for (const auto& loop : loops) {
-        if (loop.size() >= 3) {
-            cap_loop(mesh, loop, stats);
-        }
-    }
-    return stats;
+    return fill_loops(mesh, loops, threads, added_vertices);
 }
 
 // Turns inside-out shells the right way round. For one face of each shell the winding
@@ -345,16 +266,16 @@ uint64_t fix_inverted_shells(IndexedMesh& mesh) {
 
 } // namespace
 
-nlohmann::json heal(IndexedMesh& mesh, int threads) {
+nlohmann::json heal(IndexedMesh& mesh, int threads, std::vector<Vec3f>* added_vertices) {
     uint64_t duplicates = cancel_duplicate_faces(mesh);
     uint64_t collinear = resolve_collinear_faces(mesh);
     const uint64_t flipped = orient_consistently(mesh);
-    const CapStats caps = cap_boundary_loops(mesh);
+    const FillStats caps = cap_boundary_loops(mesh, threads, added_vertices);
     if (caps.loops > 0) {
         // A cap can fold back onto an existing face or contain collinear triangles. Copies
         // facing the same way are kept here: a cap may be exactly the second copy that
         // two shells sharing a face need, and dropping it would reopen the surface.
-        if (caps.fan_vertices_added > 0) {
+        if (caps.vertices_added > 0) {
             reindex(mesh, threads);
         }
         duplicates += cancel_duplicate_faces(mesh, true);
@@ -370,6 +291,17 @@ nlohmann::json heal(IndexedMesh& mesh, int threads) {
         {"cap_faces_added", caps.faces_added},
         {"largest_hole_edges", caps.largest_loop_edges},
         {"largest_hole_span_mm", caps.largest_loop_span_mm},
+        {"fill_vertices_added", caps.vertices_added},
+        {"fill_methods",
+         {{"single_triangle", caps.single_triangle},
+          {"flat", caps.flat},
+          {"membrane", caps.membrane},
+          {"plate", caps.plate},
+          {"unrolled", caps.unrolled},
+          {"search", caps.search},
+          {"fan", caps.fan}}},
+        {"fill_chart_patches_rejected", caps.chart_patches_rejected},
+        {"fill_solver_iterations", caps.solver_iterations},
         {"inside_out_shells_flipped", shells_flipped},
     };
 }

@@ -147,11 +147,12 @@ PipelineResult run_pipeline(const PipelineRequest& request) {
             output_triangles = soup.raw_triangles;
         } else {
             repair::IndexedMesh mesh = repair::index_soup(soup.raw_triangles, res.threads);
+            std::vector<repair::Vec3f> patch_vertices; // vertices that hole patches added
 
             // A clean mesh with an inward-facing shell also comes through here: only the
             // winding test in this step can tell a cavity from an inside-out model.
             progress("Closing holes and fixing orientation");
-            timed_step("standard", [&] { return repair::heal(mesh, res.threads); });
+            timed_step("standard", [&] { return repair::heal(mesh, res.threads, &patch_vertices); });
             bool healed_anything = false;
             for (const auto& [key, value] : res.steps.back().changed.items()) {
                 healed_anything = healed_anything || (value.is_number() && value.get<double>() != 0.0);
@@ -192,7 +193,7 @@ PipelineResult run_pipeline(const PipelineRequest& request) {
                                [&] { return repair::union_pass(mesh, res.threads, radius, union_progress); });
                     if (!res.steps.back().changed.value("classified", true)) {
                         // The surface going in was not closed, so nothing was classified.
-                        timed_step("standard", [&] { return repair::heal(mesh, res.threads); });
+                        timed_step("standard", [&] { return repair::heal(mesh, res.threads, &patch_vertices); });
                         continue;
                     }
                     if (mesh.faces.empty()) {
@@ -253,7 +254,7 @@ PipelineResult run_pipeline(const PipelineRequest& request) {
                     }
                     if (res.audit_after.defects.open_edges > 0 || res.audit_after.defects.misoriented_edges > 0) {
                         // The next pass needs a closed surface to define inside and outside.
-                        timed_step("standard", [&] { return repair::heal(mesh, res.threads); });
+                        timed_step("standard", [&] { return repair::heal(mesh, res.threads, &patch_vertices); });
                     }
                 }
                 if (produced && !mesh.faces.empty()) {
@@ -275,7 +276,8 @@ PipelineResult run_pipeline(const PipelineRequest& request) {
             } else {
                 progress("Measuring the change");
                 const repair::Deviation dev = repair::measure_deviation(
-                    soup.raw_triangles, mesh, res.applied == "union" && res.audit_after.defects.open_edges == 0);
+                    soup.raw_triangles, mesh, res.applied == "union" && res.audit_after.defects.open_edges == 0,
+                    &patch_vertices);
                 res.deviation_max_mm = dev.max_mm;
                 res.deviation_rms_mm = dev.rms_mm;
                 res.surface_moved_max_mm = dev.max_vertex_mm;
