@@ -1,0 +1,230 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DATLAS_REPAIR_FETCH_BOOST=ON `
+            -DATLAS_REPAIR_USE_GMP=OFF `
+            -DATLAS_REPAIR_STATIC_RUNTIME=ON `
+            -DATLAS_REPAIR_BUILD_APP=ON `
+            -DATLAS_REPAIR_BUILD_TESTS=ON
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest and CLI smoke test
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\atlas-samples" | Out-Null
+          .\build\Release\atlas-repair-samples.exe "$env:RUNNER_TEMP\atlas-samples"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\Release\atlas-repair.exe "$env:RUNNER_TEMP\atlas-samples\sample_broken.stl" --mode auto -o "$env:RUNNER_TEMP\atlas-samples\broken_out.stl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\Release\atlas-repair.exe "$env:RUNNER_TEMP\atlas-samples\sample_supported.stl" --mode union -o "$env:RUNNER_TEMP\atlas-samples\supported_out.stl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify static runtime imports
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          foreach ($bin in @("build\app\Release\AtlasRepair.exe", "build\Release\atlas-repair.exe")) {
+            $out = & $dumpbin /dependents $bin
+            if ($out -match '(?i)(VCRUNTIME|MSVCP|UCRTBASE|API-MS-WIN-CRT)') {
+              throw "Forbidden external runtime DLL detected in $bin"
+            }
+          }
+
+      - name: Package Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
+          Copy-Item build\app\Release\AtlasRepair.exe dist\pkg\
+          Copy-Item build\Release\atlas-repair.exe dist\pkg\
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES.md, README.md dist\pkg\
+          Compress-Archive -Path dist\pkg\* -DestinationPath dist\AtlasRepair-windows-x64.zip -Force
+          Copy-Item build\app\Release\AtlasRepair.exe dist\AtlasRepair.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/AtlasRepair.exe
+            dist/AtlasRepair-windows-x64.zip
+
+  build-linux:
+    name: Build Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build xorg-dev libboost-dev
+
+      - name: Configure and build (portable, no GMP)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DATLAS_REPAIR_USE_GMP=OFF \
+            -DATLAS_REPAIR_BUILD_APP=ON \
+            -DATLAS_REPAIR_BUILD_TESTS=ON
+          cmake --build build --parallel
+
+      - name: Run CTest, CLI smoke test, and portability check
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure
+          mkdir -p /tmp/atlas-samples
+          ./build/atlas-repair-samples /tmp/atlas-samples
+          ./build/atlas-repair /tmp/atlas-samples/sample_broken.stl --mode auto -o /tmp/atlas-samples/broken_out.stl
+          ./build/atlas-repair /tmp/atlas-samples/sample_supported.stl --mode union -o /tmp/atlas-samples/supported_out.stl
+          for bin in build/atlas-repair build/app/AtlasRepair; do
+            if ldd "$bin" | grep -iE 'libgmp|libmpfr'; then
+              echo "ERROR: $bin dynamically links GMP/MPFR"
+              exit 1
+            fi
+          done
+
+      - name: Package Linux tarball
+        run: |
+          mkdir -p dist/AtlasRepair-linux-x86_64
+          cp build/app/AtlasRepair build/atlas-repair LICENSE THIRD_PARTY_LICENSES.md README.md dist/AtlasRepair-linux-x86_64/
+          tar -C dist -czf dist/AtlasRepair-linux-x86_64.tar.gz AtlasRepair-linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/AtlasRepair-linux-x86_64.tar.gz
+
+  build-macos:
+    name: Build macOS arm64
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Boost headers
+        run: brew install boost
+
+      - name: Configure and build (portable, no GMP)
+        run: |
+          BOOST_PREFIX="$(brew --prefix boost)"
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBOOST_ROOT="$BOOST_PREFIX" \
+            -DATLAS_REPAIR_USE_GMP=OFF \
+            -DATLAS_REPAIR_BUILD_APP=ON \
+            -DATLAS_REPAIR_BUILD_TESTS=ON
+          cmake --build build --parallel
+
+      - name: Run CTest, CLI smoke test, and dylib check
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure
+          mkdir -p /tmp/atlas-samples
+          ./build/atlas-repair-samples /tmp/atlas-samples
+          ./build/atlas-repair /tmp/atlas-samples/sample_broken.stl --mode auto -o /tmp/atlas-samples/broken_out.stl
+          ./build/atlas-repair /tmp/atlas-samples/sample_supported.stl --mode union -o /tmp/atlas-samples/supported_out.stl
+          for bin in build/app/AtlasRepair.app/Contents/MacOS/AtlasRepair build/atlas-repair; do
+            if otool -L "$bin" | grep -E '(/opt/homebrew|/usr/local)'; then
+              echo "ERROR: $bin links non-system dylib"
+              exit 1
+            fi
+          done
+
+      - name: Package macOS ZIP
+        run: |
+          mkdir -p dist/pkg
+          cp -R build/app/AtlasRepair.app dist/pkg/
+          cp build/atlas-repair LICENSE THIRD_PARTY_LICENSES.md README.md dist/pkg/
+          (cd dist/pkg && ditto -c -k --sequesterRsrc . ../AtlasRepair-macos-arm64.zip)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/AtlasRepair-macos-arm64.zip
+
+  publish:
+    name: Generate checksums, attest provenance, and publish release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum AtlasRepair.exe AtlasRepair-windows-x64.zip AtlasRepair-linux-x86_64.tar.gz AtlasRepair-macos-arm64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/AtlasRepair.exe
+            release-assets/AtlasRepair-windows-x64.zip
+            release-assets/AtlasRepair-linux-x86_64.tar.gz
+            release-assets/AtlasRepair-macos-arm64.zip
+            release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat > /tmp/release_notes.md <<'EOF'
+          ## Downloads
+
+          - **Windows 64-bit:** `AtlasRepair.exe` (single ~2.8 MB desktop executable, no installer or VC++ redistributable needed) or `AtlasRepair-windows-x64.zip` (includes `atlas-repair.exe` CLI).
+          - **Linux x86_64:** `AtlasRepair-linux-x86_64.tar.gz` (`AtlasRepair` desktop app + `atlas-repair` CLI, portable build without GMP/MPFR).
+          - **macOS Apple Silicon (arm64):** `AtlasRepair-macos-arm64.zip` (`AtlasRepair.app` + `atlas-repair` CLI; newly built via CI).
+          - **Verification:** `SHA256SUMS.txt` and GitHub build provenance attestations.
+
+          ## First-run security note
+
+          These free GPL-3.0-or-later binaries are not code-signed:
+          - **Windows SmartScreen:** click **More info**, then **Run anyway**.
+          - **macOS Gatekeeper:** right-click `AtlasRepair.app`, click **Open**, then confirm **Open**.
+          EOF
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "Atlas Repair $TAG" \
+              --notes-file /tmp/release_notes.md
+          fi

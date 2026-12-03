@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.config }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: gmp-on
+            use_gmp: "ON"
+            run_xvfb_selftest: true
+            check_no_gmp: false
+          - config: portable-nogmp
+            use_gmp: "OFF"
+            run_xvfb_selftest: false
+            check_no_gmp: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build \
+            xorg-dev libboost-dev libgmp-dev libmpfr-dev \
+            xvfb mesa-utils libgl1-mesa-dri
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DATLAS_REPAIR_USE_GMP=${{ matrix.use_gmp }} \
+            -DATLAS_REPAIR_BUILD_APP=ON \
+            -DATLAS_REPAIR_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Generate samples and CLI smoke test
+        run: |
+          mkdir -p /tmp/atlas-samples
+          ./build/atlas-repair-samples /tmp/atlas-samples
+          ./build/atlas-repair /tmp/atlas-samples/sample_broken.stl --mode auto -o /tmp/atlas-samples/broken_out.stl
+          ./build/atlas-repair /tmp/atlas-samples/sample_supported.stl --mode union -o /tmp/atlas-samples/supported_out.stl
+
+      - name: Desktop app headless selftest (Xvfb)
+        if: matrix.run_xvfb_selftest
+        run: |
+          mkdir -p /tmp/atlas-shots
+          xvfb-run -a -s "-screen 0 1280x960x24" \
+            ./build/app/AtlasRepair --selftest /tmp/atlas-samples/sample_broken.stl \
+            --preset broken --shots /tmp/atlas-shots
+          test -f /tmp/atlas-shots/selftest.json
+
+      - name: Verify portable build has no GMP/MPFR shared linkage
+        if: matrix.check_no_gmp
+        run: |
+          set -euo pipefail
+          for bin in build/atlas-repair build/app/AtlasRepair; do
+            echo "=== ldd $bin ==="
+            ldd "$bin"
+            if ldd "$bin" | grep -iE 'libgmp|libmpfr'; then
+              echo "ERROR: $bin dynamically links GMP/MPFR"
+              exit 1
+            fi
+          done
+
+  windows:
+    name: Windows (MSVC Release, static runtime)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DATLAS_REPAIR_FETCH_BOOST=ON `
+            -DATLAS_REPAIR_USE_GMP=OFF `
+            -DATLAS_REPAIR_STATIC_RUNTIME=ON `
+            -DATLAS_REPAIR_BUILD_APP=ON `
+            -DATLAS_REPAIR_BUILD_TESTS=ON
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest
+        shell: pwsh
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Generate samples and CLI smoke test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\atlas-samples" | Out-Null
+          .\build\Release\atlas-repair-samples.exe "$env:RUNNER_TEMP\atlas-samples"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\Release\atlas-repair.exe "$env:RUNNER_TEMP\atlas-samples\sample_broken.stl" --mode auto -o "$env:RUNNER_TEMP\atlas-samples\broken_out.stl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\build\Release\atlas-repair.exe "$env:RUNNER_TEMP\atlas-samples\sample_supported.stl" --mode union -o "$env:RUNNER_TEMP\atlas-samples\supported_out.stl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify zero external C++ runtime DLL dependencies
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          foreach ($bin in @("build\app\Release\AtlasRepair.exe", "build\Release\atlas-repair.exe")) {
+            Write-Host "=== dumpbin /dependents $bin ==="
+            $out = & $dumpbin /dependents $bin
+            $out | Write-Host
+            if ($out -match '(?i)(VCRUNTIME|MSVCP|UCRTBASE|API-MS-WIN-CRT)') {
+              throw "Forbidden external MSVC/UCRT runtime DLL detected in $bin"
+            }
+          }
+
+  macos:
+    name: macOS (Apple Silicon arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Boost headers
+        run: brew install boost
+
+      - name: Configure
+        run: |
+          BOOST_PREFIX="$(brew --prefix boost)"
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBOOST_ROOT="$BOOST_PREFIX" \
+            -DATLAS_REPAIR_USE_GMP=OFF \
+            -DATLAS_REPAIR_BUILD_APP=ON \
+            -DATLAS_REPAIR_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Generate samples and CLI smoke test
+        run: |
+          mkdir -p /tmp/atlas-samples
+          ./build/atlas-repair-samples /tmp/atlas-samples
+          ./build/atlas-repair /tmp/atlas-samples/sample_broken.stl --mode auto -o /tmp/atlas-samples/broken_out.stl
+          ./build/atlas-repair /tmp/atlas-samples/sample_supported.stl --mode union -o /tmp/atlas-samples/supported_out.stl
+
+      - name: Verify zero Homebrew or /usr/local dylib dependencies
+        run: |
+          set -euo pipefail
+          for bin in build/app/AtlasRepair.app/Contents/MacOS/AtlasRepair build/atlas-repair; do
+            echo "=== otool -L $bin ==="
+            otool -L "$bin"
+            if otool -L "$bin" | grep -E '(/opt/homebrew|/usr/local)'; then
+              echo "ERROR: $bin links non-system dylib"
+              exit 1
+            fi
+          done
