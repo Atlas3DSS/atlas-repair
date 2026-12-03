@@ -33,6 +33,11 @@ include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
 # --- Boost (headers only; CGAL needs 1.74 or newer) ---------------------------------
+# CGAL looks Boost up again by itself, and from CMake 3.30 that lookup accepts only a
+# Boost CMake package. An installed Boost has one. A plain header tree (the download
+# below, or an unpacked release named by BOOST_ROOT) does not, so a minimal package is
+# written for it in the build directory.
+set(ATLAS_REPAIR_BOOST_HEADER_TREE "")
 if(ATLAS_REPAIR_FETCH_BOOST)
     FetchContent_Declare(
         boost_headers
@@ -42,14 +47,61 @@ if(ATLAS_REPAIR_FETCH_BOOST)
         SOURCE_SUBDIR "_headers_only"
     )
     FetchContent_MakeAvailable(boost_headers)
-    set(BOOST_ROOT "${boost_headers_SOURCE_DIR}" CACHE PATH "" FORCE)
-    set(Boost_INCLUDE_DIR "${boost_headers_SOURCE_DIR}" CACHE PATH "" FORCE)
+    set(ATLAS_REPAIR_BOOST_HEADER_TREE "${boost_headers_SOURCE_DIR}")
+else()
+    find_package(Boost 1.74 CONFIG QUIET HINTS "${BOOST_ROOT}" "$ENV{BOOST_ROOT}")
+    if(NOT Boost_FOUND)
+        find_path(ATLAS_REPAIR_BOOST_HEADERS NAMES boost/version.hpp
+            HINTS "${BOOST_ROOT}" "$ENV{BOOST_ROOT}" "${Boost_INCLUDE_DIR}" PATH_SUFFIXES include)
+        if(NOT ATLAS_REPAIR_BOOST_HEADERS)
+            message(FATAL_ERROR "Boost headers 1.74 or newer were not found. Install Boost, set BOOST_ROOT to an "
+                                "unpacked Boost release, or pass -DATLAS_REPAIR_FETCH_BOOST=ON to download them.")
+        endif()
+        set(ATLAS_REPAIR_BOOST_HEADER_TREE "${ATLAS_REPAIR_BOOST_HEADERS}")
+    endif()
 endif()
-if(POLICY CMP0167)
-    cmake_policy(SET CMP0167 OLD) # keep the FindBoost module, which works without a Boost CMake package
+if(ATLAS_REPAIR_BOOST_HEADER_TREE)
+    file(TO_CMAKE_PATH "${ATLAS_REPAIR_BOOST_HEADER_TREE}" ATLAS_REPAIR_BOOST_HEADER_TREE)
+    file(STRINGS "${ATLAS_REPAIR_BOOST_HEADER_TREE}/boost/version.hpp" ATLAS_REPAIR_BOOST_VERSION_LINE
+        REGEX "#define BOOST_VERSION [0-9]+")
+    string(REGEX MATCH "[0-9]+$" ATLAS_REPAIR_BOOST_VERSION_NUMBER "${ATLAS_REPAIR_BOOST_VERSION_LINE}")
+    math(EXPR ATLAS_REPAIR_BOOST_MAJOR "${ATLAS_REPAIR_BOOST_VERSION_NUMBER} / 100000")
+    math(EXPR ATLAS_REPAIR_BOOST_MINOR "${ATLAS_REPAIR_BOOST_VERSION_NUMBER} / 100 % 1000")
+    math(EXPR ATLAS_REPAIR_BOOST_PATCH "${ATLAS_REPAIR_BOOST_VERSION_NUMBER} % 100")
+    set(ATLAS_REPAIR_BOOST_VERSION "${ATLAS_REPAIR_BOOST_MAJOR}.${ATLAS_REPAIR_BOOST_MINOR}.${ATLAS_REPAIR_BOOST_PATCH}")
+    set(ATLAS_REPAIR_BOOST_PACKAGE_DIR "${CMAKE_BINARY_DIR}/boost-headers-package")
+    file(WRITE "${ATLAS_REPAIR_BOOST_PACKAGE_DIR}/BoostConfig.cmake"
+"# Written by the atlas-repair build for a Boost header tree that has no CMake package.
+set(Boost_INCLUDE_DIRS \"${ATLAS_REPAIR_BOOST_HEADER_TREE}\")
+set(Boost_LIBRARIES \"\")
+set(Boost_VERSION_MAJOR ${ATLAS_REPAIR_BOOST_MAJOR})
+set(Boost_VERSION_MINOR ${ATLAS_REPAIR_BOOST_MINOR})
+set(Boost_VERSION_PATCH ${ATLAS_REPAIR_BOOST_PATCH})
+set(Boost_VERSION_STRING \"${ATLAS_REPAIR_BOOST_VERSION}\")
+if(NOT TARGET Boost::headers)
+    add_library(Boost::headers INTERFACE IMPORTED)
+    set_target_properties(Boost::headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${ATLAS_REPAIR_BOOST_HEADER_TREE}\")
 endif()
-set(Boost_NO_BOOST_CMAKE ON)
-find_package(Boost 1.74 REQUIRED)
+if(NOT TARGET Boost::boost)
+    add_library(Boost::boost INTERFACE IMPORTED)
+    set_target_properties(Boost::boost PROPERTIES INTERFACE_LINK_LIBRARIES Boost::headers)
+endif()
+")
+    file(WRITE "${ATLAS_REPAIR_BOOST_PACKAGE_DIR}/BoostConfigVersion.cmake"
+"set(PACKAGE_VERSION \"${ATLAS_REPAIR_BOOST_VERSION}\")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    if(PACKAGE_VERSION VERSION_EQUAL PACKAGE_FIND_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+")
+    set(Boost_DIR "${ATLAS_REPAIR_BOOST_PACKAGE_DIR}" CACHE PATH "Boost CMake package" FORCE)
+    find_package(Boost 1.74 CONFIG REQUIRED)
+endif()
+message(STATUS "[atlas-repair] Boost ${Boost_VERSION}: ${Boost_DIR}")
 
 # --- GMP / MPFR (optional) ----------------------------------------------------------
 set(ATLAS_REPAIR_GMP_FOUND FALSE)
