@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <set>
 #include <unordered_map>
 
 namespace atlas_repair::repair {
@@ -37,6 +38,13 @@ inline SignedTriple make_signed_triple(const Face& f, uint32_t face) noexcept {
     if (b > c) { std::swap(b, c); sign = -sign; }
     if (a > b) { std::swap(a, b); sign = -sign; }
     return SignedTriple{a, b, c, sign, face};
+}
+
+// The same face with its smallest vertex index first.
+inline Face smallest_first(const Face& f) noexcept {
+    if (f[0] <= f[1] && f[0] <= f[2]) return f;
+    if (f[1] <= f[0] && f[1] <= f[2]) return Face{f[1], f[2], f[0]};
+    return Face{f[2], f[0], f[1]};
 }
 
 // For three distinct collinear points, the middle one is the median in lexicographic order.
@@ -152,11 +160,18 @@ uint64_t cancel_duplicate_faces(IndexedMesh& mesh, bool keep_multiplicity) {
 
 uint64_t resolve_collinear_faces(IndexedMesh& mesh, double height_mm, const std::vector<uint8_t>* vertex_mask) {
     uint64_t removed_total = 0;
+    // "Nearly on the edge" is not transitive. In a cluster of nearly collinear faces the
+    // splits they ask for can contradict each other, and splitting a neighbour then
+    // leads back to the same face without end. The nearly collinear faces at the
+    // vertices of such a cluster are left in place, which changes nothing there.
+    std::vector<uint8_t> left_in_place;
+    bool keep_unsplit = false;
     // A split can produce a new collinear face, so repeat until none is left.
     // The bound only guards against pathological input.
     for (int round = 0; round < 64; ++round) {
         // Face index and the corner of its apex (the vertex that sits on the opposite edge).
         std::vector<std::pair<uint32_t, int>> flat;
+        size_t nearly_flat = 0;
         for (size_t i = 0; i < mesh.faces.size(); ++i) {
             const Face& f = mesh.faces[i];
             if (core::exact_collinear(mesh.vertices[f[0]], mesh.vertices[f[1]], mesh.vertices[f[2]])) {
@@ -165,8 +180,12 @@ uint64_t resolve_collinear_faces(IndexedMesh& mesh, double height_mm, const std:
             }
             if (height_mm <= 0.0) continue;
             if (vertex_mask && !((*vertex_mask)[f[0]] || (*vertex_mask)[f[1]] || (*vertex_mask)[f[2]])) continue;
+            if (!left_in_place.empty() && (left_in_place[f[0]] || left_in_place[f[1]] || left_in_place[f[2]])) continue;
             const int apex = near_collinear_apex(mesh, f, height_mm);
-            if (apex >= 0) flat.emplace_back(static_cast<uint32_t>(i), apex);
+            if (apex >= 0) {
+                flat.emplace_back(static_cast<uint32_t>(i), apex);
+                ++nearly_flat;
+            }
         }
         if (flat.empty()) {
             break;
@@ -183,7 +202,6 @@ uint64_t resolve_collinear_faces(IndexedMesh& mesh, double height_mm, const std:
             splits[edge_key(e0, e1)].push_back(m);
             dead[fi] = 1;
         }
-        removed_total += flat.size();
 
         // When several flat faces share a long edge, their apexes all lie on it, and each
         // flat face's own short edges run over the other apexes. Every edge between two
@@ -234,13 +252,18 @@ uint64_t resolve_collinear_faces(IndexedMesh& mesh, double height_mm, const std:
 
         std::vector<Face> next;
         next.reserve(mesh.faces.size());
-        std::vector<Face> work;
+        std::vector<Face> work, pieces;
+        std::set<Face> split_before;
+        bool contradiction = false;
         for (size_t i = 0; i < mesh.faces.size(); ++i) {
             if (dead[i]) continue;
             // A face can need splitting on more than one edge; the pieces go back on the
             // stack until none of their edges is in `splits`.
             work.assign(1, mesh.faces[i]);
-            while (!work.empty()) {
+            pieces.clear();
+            split_before.clear();
+            bool repeats = false;
+            while (!work.empty() && !repeats) {
                 const Face f = work.back();
                 work.pop_back();
                 bool split_done = false;
@@ -271,6 +294,12 @@ uint64_t resolve_collinear_faces(IndexedMesh& mesh, double height_mm, const std:
                         return ascending ? mesh.vertices[x] < mesh.vertices[y]
                                          : mesh.vertices[y] < mesh.vertices[x];
                     });
+                    // The pieces of a face are all different, so a face that comes up for
+                    // splitting a second time means the splits contradict each other.
+                    if (!split_before.insert(smallest_first(f)).second) {
+                        repeats = true;
+                        break;
+                    }
                     uint32_t prev = a;
                     for (uint32_t m : chain) {
                         work.push_back(Face{prev, m, d});
@@ -279,11 +308,37 @@ uint64_t resolve_collinear_faces(IndexedMesh& mesh, double height_mm, const std:
                     work.push_back(Face{prev, b, d});
                     split_done = true;
                 }
-                if (!split_done) {
-                    next.push_back(f);
+                if (!split_done && !repeats) {
+                    pieces.push_back(f);
+                }
+            }
+            if (!repeats) {
+                next.insert(next.end(), pieces.begin(), pieces.end());
+            } else if (keep_unsplit) {
+                next.push_back(mesh.faces[i]);
+            } else {
+                contradiction = true;
+                if (left_in_place.empty()) left_in_place.assign(mesh.vertices.size(), 0);
+                for (const Face& g : split_before) {
+                    for (uint32_t v : g) left_in_place[v] = 1;
                 }
             }
         }
+        if (contradiction) {
+            // Start the round again without the faces marked above. If none of the faces
+            // that asked for a split is nearly collinear there is nothing to leave out;
+            // the faces caught in the contradiction are then kept as they are.
+            size_t still = 0;
+            for (const auto& [fi, mid] : flat) {
+                const Face& f = mesh.faces[fi];
+                if (core::exact_collinear(mesh.vertices[f[0]], mesh.vertices[f[1]], mesh.vertices[f[2]])) continue;
+                if (!(left_in_place[f[0]] || left_in_place[f[1]] || left_in_place[f[2]])) ++still;
+            }
+            if (still == nearly_flat) keep_unsplit = true;
+            continue;
+        }
+        removed_total += flat.size();
+        keep_unsplit = false;
         mesh.faces.swap(next);
         mesh.faces.erase(std::remove_if(mesh.faces.begin(), mesh.faces.end(), collapsed), mesh.faces.end());
     }

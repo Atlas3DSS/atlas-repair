@@ -3,6 +3,7 @@
 #include "atlas_repair/audit.hpp"
 #include "atlas_repair/io.hpp"
 #include "atlas_repair/pipeline.hpp"
+#include "repair/mesh.hpp"
 
 #include <algorithm>
 #include <array>
@@ -740,6 +741,25 @@ void test_obj_input_and_audit_mode(const TempDir& tmp) {
     CHECK(!std::filesystem::exists(*missing.output_path));
 }
 
+void test_contradicting_sliver_splits_are_left_alone() {
+    // A sliver is removed by splitting the face across its long edge at the apex.
+    repair::IndexedMesh plain;
+    plain.vertices = {{0, 0, 0}, {2, 0, 0}, {1, 0.5e-3f, 0}, {1, 1, 0}, {1, -1, 0}};
+    plain.faces = {{0, 1, 2}, {1, 0, 4}, {0, 2, 3}, {2, 1, 3}};
+    CHECK(repair::resolve_collinear_faces(plain, 1e-3) == 1);
+    CHECK(plain.faces.size() == 4);
+
+    // At a height of 1e-3, vertex 2 counts as lying on edge 1-3 and vertex 1 on edge
+    // 0-2, but vertex 1 does not lie on edge 0-3. Splitting face 0-3-1 at vertex 2 and
+    // its piece 3-2-0 at vertex 1 gives face 0-3-1 again.
+    repair::IndexedMesh cluster;
+    cluster.vertices = {{0, 0, 0}, {1, 1.2e-3f, 0}, {2, 1.0e-3f, 0}, {3, 0, 0}};
+    cluster.faces = {{0, 3, 1}, {1, 3, 2}, {0, 2, 1}};
+    const std::vector<repair::Face> before = cluster.faces;
+    CHECK(repair::resolve_collinear_faces(cluster, 1e-3) == 0);
+    CHECK(cluster.faces == before);
+}
+
 } // namespace
 
 int main() {
@@ -768,6 +788,7 @@ int main() {
     test_patch_that_would_cross_the_model_is_not_used(tmp);
     test_hole_fill_does_not_depend_on_thread_count(tmp);
     test_obj_input_and_audit_mode(tmp);
+    test_contradicting_sliver_splits_are_left_alone();
     std::cout << "[test_repair] passed\n";
     return 0;
 }
