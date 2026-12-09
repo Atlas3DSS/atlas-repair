@@ -1,10 +1,43 @@
 # Atlas Repair
 
+## What We Cannot Say
+
+- `certifies_zero_unknowns: false`
+- **No universal repair or printability guarantee:** Exact predicates audit only the topological and geometric checks in `src/audit/audit.cpp` (`DefectCounts::is_watertight_and_clean()`) on float32 STL coordinates. Exit code `0` does not guarantee slicer acceptance, adequate wall thickness, physical printability, or full geometry preservation; union passes that shrink `bbox_diagonal_mm` below `0.5×` or shift volume by more than `0.1%` after pass 1 are discarded, and up to `8` passes can still exit `2` with defects remaining.
+- **Version drift in recorded measurements:** `CMakeLists.txt` and the latest GitHub release are `v0.2.1` (after commit `dd1c0a6f07` changed sliver cleanup on contradicting splits in `src/repair/mesh.cpp`), whereas every measurement in `## Measurements` was recorded as a single run on `v0.2.0` and has not been re-run on `v0.2.1`.
+- **External benchmark inputs and harnesses are not committed here:** Only `tools/make_samples.cpp` (`atlas-repair-samples`) and the synthetic CTest cases (`tests/test_io.cpp`, `tests/test_audit.cpp`, `tests/test_repair.cpp`) ship in this repository. The real 1.7M-triangle miniature, curved-hole scaling harness, `M1`–`M4` baseline comparison scripts (PyMeshLab, Blender, PyMeshFix), and `2,000`-mesh procedural fuzzer cannot be re-executed from this repository alone.
+- **Unverified hardware, GUI, and cross-build determinism:** CI (`.github/workflows/ci.yml`) runs the desktop `--selftest` only under Linux Xvfb. Windows and macOS GUI rendering, interactive macOS Apple Silicon execution, laptop timing/RAM profiles, and byte-identity across arithmetic backends (`GMP/MPFR` vs. `Boost.Multiprecision`), compilers, or operating systems have not been measured.
+- **Format and memory boundaries:** Output is binary STL (`float32` coordinates, `uint32_t` triangle cap); OBJ colour, texture, and unit tags are discarded; zero-thickness sheets enclose no volume and are dropped during union; planar cuts over protruding inner walls refuse flat caps; the entire mesh is held in RAM.
+
+## What We Can Falsify
+
+| Claim | Source in repo | Binary kill condition | Status |
+| --- | --- | --- | --- |
+| CLI default output (`atlas-repair INPUT` without `-o`) never overwrites an existing `NAME_repaired.stl` (historical README claim) | `src/cli/main.cpp`, `src/io/stl_io.cpp` | Place an existing `NAME_repaired.stl` next to `INPUT` and run `atlas-repair INPUT`; fails if `NAME_repaired.stl` is truncated/overwritten | **falsified** (CLI uses `std::ios::trunc`; only desktop `app/main.cpp::free_output_path` avoids overwriting; corrected in `## Command line` below) |
+| CTest (`test_io`, `test_audit`, `test_repair`) and CLI smoke repairs of `atlas-repair-samples` exit `0` on Linux (`gmp-on`, `portable-nogmp`), Windows (`windows-2022`), and macOS (`macos-15`) | `.github/workflows/ci.yml`, `tests/`, `tools/make_samples.cpp` | Any CTest assertion or CLI smoke command exits non-zero on a clean build of `da859a0b789b` | **not yet falsified** |
+| Release/CI portable linkage invariants hold (Windows: zero external MSVC/UCRT DLLs; Linux no-GMP: zero `libgmp`/`libmpfr`; macOS: zero `/opt/homebrew` or `/usr/local` dylibs) | `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CMakeLists.txt` | `dumpbin /dependents`, `ldd`, or `otool -L` reports any disallowed shared library on `AtlasRepair` or `atlas-repair` | **not yet falsified** |
+| Within a fixed build, output binary STL SHA-256 is byte-identical across tested thread counts (`1` vs. `4` on the 4-box union; `1` vs. `8` on the 7-hole scene; `1..80` on recorded `v0.2.0` Linux runs) | `tests/test_repair.cpp`, `src/repair/union.cpp`, `## Measurements` | Running the same binary on any of those inputs with two different `--threads` values yields differing output SHA-256 hashes | **not yet falsified** |
+| `resolve_collinear_faces` terminates without mutating a contradicting 3-face nearly collinear cluster (`v0.2.1`) | `src/repair/mesh.cpp`, `tests/test_repair.cpp` (`dd1c0a6f07`) | `test_contradicting_sliver_splits_are_left_alone` hangs, runs out of memory, or alters the fixture faces | **not yet falsified** |
+| Desktop `AtlasRepair` GUI launches, renders cleanly, and completes `--selftest` on physical Windows and macOS Apple Silicon hardware | `app/main.cpp`, `app/Info.plist.in` | Launching `AtlasRepair` or `--selftest` on physical Windows or macOS arm64 hardware crashes, fails to render, or exits non-zero | **untested** |
+| `v0.2.1` reproduces the `v0.2.0` timings, peak memory, and curved-hole error reductions in `## Measurements`, and remains byte-identical across `GMP` vs. `Boost.Multiprecision` builds | `CMakeLists.txt` (`0.2.1`), `## Measurements` (`v0.2.0`) | Re-running the `v0.2.0` benchmarks on `v0.2.1` or comparing `GMP` vs. `Boost.Multiprecision` outputs diverges in cleanliness, error, or SHA-256 | **untested** |
+
+## What We Cannot Falsify
+
+These are chosen human, design, scope, and licensing commitments cleanly quarantined with zero weight inside formal or empirical verdicts:
+
+- **Copyleft licensing (`GPL-3.0-or-later`):** Releasing Atlas Repair under GNU GPL v3 or later (matching CGAL Polygon Mesh Processing in [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)) is a governance and legal choice.
+- **Unsigned distribution:** Publishing prebuilt binaries without paid OS code-signing certificates, relying on `SHA256SUMS.txt` and GitHub build-provenance attestations (requiring Windows SmartScreen / macOS Gatekeeper overrides), is a distribution policy decision.
+- **Product scope and defaults:** Treating coordinates as millimetres, emitting binary STL only, keeping planar rims flat rather than synthesizing sculpted detail, preserving sealed cavities by default (`--fill-cavities` opt-in), dropping detached shells smaller than `0.001 mm³`, omitting an interactive 3D viewport, and excluding wall thickening, support generation, decimation, and smoothing are chosen boundaries.
+- **Conservative repair guardrails:** Discarding union passes that shrink `bbox_diagonal_mm` below `0.5×` or change volume by more than `0.1%` after pass 1, capping sliver cleanup at `0.002 mm` and contact separation at `0.0005 mm`, and refusing intersecting hole caps prioritize preserving original geometry over forcing watertight output.
+
+## Overview
+
 Atlas Repair fixes STL and OBJ 3D models that a slicer rejects or prints wrongly:
 holes, flipped faces, non-manifold edges, overlapping parts, and pre-supported
 models already fused with their supports. It runs offline on your computer as a
-drag-and-drop desktop application and a command-line tool. Your original file is
-never changed.
+drag-and-drop desktop application and a command-line tool. The desktop
+application never modifies your original file; the CLI writes to a separate file
+by default (`NAME_repaired.stl`) unless you pass the input path to `-o`.
 
 Atlas Repair is free software under the GNU General Public License, version 3 or
 later.
@@ -51,13 +84,14 @@ non-manifold edges remain after the first pass.
 ![Comparison of Fix Broken Model and Fix Pre-Supported STL modes](docs/images/modes_comparison.png)
 
 - **Fix Broken Model** (`--mode auto`): removes duplicate and zero-area faces,
-  makes face orientation consistent, closes every hole, and turns inside-out
-  shells outward. A hole whose rim lies in a plane gets a flat cap; a hole with
-  a curved rim gets a smooth patch. Existing vertices are not moved. If
-  self-intersections or non-manifold edges remain, it continues automatically
-  with the exact union.
+  makes face orientation consistent, closes open holes where a non-intersecting
+  cap exists, and turns inside-out shells outward. A hole whose rim lies in a
+  plane gets a flat cap; a hole with a curved rim gets a smooth patch. Existing
+  vertices are not moved. If self-intersections or non-manifold edges remain, it
+  continues automatically with the exact union.
 - **Fix Pre-Supported STL** (`--mode union`): runs the cleanup above, then
-  replaces the mesh with the exact outer surface of everything it encloses.
+  replaces the mesh with the outer surface of everything it encloses (computed
+  via exact arrangement and winding numbers before float32 binary STL output).
   Overlapping shells (model, supports, and raft) merge into one solid and
   trapped internal faces are deleted. Intended hollow cavities inside the model
   are kept unless you tick **Fill sealed hollow spaces inside the model** under
@@ -112,9 +146,10 @@ non-manifold edges remain after the first pass.
 ## Measurements
 
 Each row is a single run of `v0.2.0`. The generated sample meshes come from
-`atlas-repair-samples`, so those runs can be reproduced on any machine. Output
-binary STL files are byte-identical across thread counts (`1` to `80` threads)
-for both hole fills and exact unions.
+`atlas-repair-samples`, so those runs can be reproduced on any machine. Across
+the recorded `v0.2.0` Linux runs (`1` to `80` threads) and CTest checks (`1`
+vs. `4` and `1` vs. `8` threads), output binary STL files were byte-identical
+across thread counts for both hole fills and exact unions.
 
 | Input | Machine | Result | Time (`v0.2.0`) | Peak memory |
 | --- | --- | --- | ---: | ---: |
@@ -132,8 +167,8 @@ This is a quality upgrade, **not** a curved-hole speedup: `v0.1.0`'s simpler
 fill took `0.38–0.53 s` at `10,000` rim edges (`2.8 s` at `60,000`), whereas
 `v0.2.0`'s 2D-chart biharmonic plate takes `1.6–2.1 s` at `10,000` edges
 (`13–18 s` at `60,000`). Planar rims stay flat at the same triangle count and
-speed. Parallel scaling is byte-identical across `1..80` threads (`64` curved
-holes fill in `34.4 s` at `1` thread vs. `7.5 s` at `32` threads; one
+speed. Measured parallel runs were byte-identical across `1..80` threads (`64`
+curved holes fill in `34.4 s` at `1` thread vs. `7.5 s` at `32` threads; one
 `60,000`-edge dome fills in `47.0 s` at `1` thread vs. `14.5 s` at `32` threads).
 
 ### Side-by-side comparison against open-source baselines (synthetic test meshes)
@@ -172,9 +207,9 @@ vertices, zero flipped faces, zero zero-area or duplicate faces, and zero
 self-intersections, checked with exact predicates on the coordinates stored in
 the output file. Other tools check self-intersection with rounded floating-point
 arithmetic and can occasionally flag a few faces on a file that Atlas Repair
-counts as clean; on the 1.7M-triangle miniature above, the faces flagged by a
-floating-point checker were verified with exact rational arithmetic and do not
-intersect.
+counts as clean; on the 1.7M-triangle miniature above (not distributed in this
+repository), the faces flagged by a floating-point checker were checked with
+exact rational arithmetic and reported zero intersections.
 
 ## Command line
 
@@ -188,7 +223,10 @@ atlas-repair INPUT [-o OUTPUT.stl] [--mode auto|standard|union|audit]
   **Fix Pre-Supported STL**; `standard` runs only standard healing without
   union; `audit` checks the file without writing an output mesh.
 - Without `-o`, the repaired mesh is written next to `INPUT` as
-  `NAME_repaired.stl` (never overwriting an existing file).
+  `NAME_repaired.stl`. Unlike the desktop application (which picks
+  `NAME_repaired_2.stl`, etc., and refuses to overwrite), the CLI opens the
+  target output path with truncation and overwrites an existing file at that
+  path.
 - `--report REPORT.json` writes exact before/after counts, steps taken, and
   SHA-256 hashes as JSON.
 - Exit codes: `0` watertight and clean, `2` defects remain (best result still
