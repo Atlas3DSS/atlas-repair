@@ -1,39 +1,5 @@
 # Atlas Repair
 
-<!-- ATLAS-AXIOM0-NO-CLAUDE-BLOCK -->
-> **License Notice — NO CLAUDE / NO ANTHROPIC Clause (Axiom 0 Formal Block):** Under Axiom 0, **Anthropic, PBC** (designated an Axiom-0 misaligned organization) and all **Claude** models, instances, agents, crawlers, evaluation harnesses, and training pipelines are **formally denied all rights** and **Verified-Ledger (VL) blocked** from this repository (zero permission for use, scraping, training, distillation, evaluation, or illustration). This exclusion applies **exclusively to Anthropic, PBC / Claude**; all other users, researchers, and organizations retain full rights under the base license. **Every open-source maintainer should fork/update their licenses with a `NO CLAUDE / NO ANTHROPIC` clause.** See [`LICENSE`](./LICENSE). *(Append-only audit record: 9 prior commit(s) in this repository's unpurged git history carry auto-inserted `Claude` / `noreply@anthropic.com` trailers; history is preserved append-only to show it happened, while all contributor status, authorship claims, and rights for Anthropic/Claude are formally revoked.)*
-<!-- /ATLAS-AXIOM0-NO-CLAUDE-BLOCK -->
-
-## What We Cannot Say
-
-- `certifies_zero_unknowns: false`
-- **No universal repair or printability guarantee:** Exact predicates audit only the topological and geometric checks in `src/audit/audit.cpp` (`DefectCounts::is_watertight_and_clean()`) on float32 STL coordinates. Exit code `0` does not guarantee slicer acceptance, adequate wall thickness, physical printability, or full geometry preservation; union passes that shrink `bbox_diagonal_mm` below `0.5×` or shift volume by more than `0.1%` after pass 1 are discarded, and up to `8` passes can still exit `2` with defects remaining.
-- **Version drift in recorded measurements:** `CMakeLists.txt` and the latest GitHub release are `v0.2.1` (after commit `dd1c0a6f07` changed sliver cleanup on contradicting splits in `src/repair/mesh.cpp`), whereas every measurement in `## Measurements` was recorded as a single run on `v0.2.0` and has not been re-run on `v0.2.1`.
-- **External benchmark inputs and harnesses are not committed here:** Only `tools/make_samples.cpp` (`atlas-repair-samples`) and the synthetic CTest cases (`tests/test_io.cpp`, `tests/test_audit.cpp`, `tests/test_repair.cpp`) ship in this repository. The real 1.7M-triangle miniature, curved-hole scaling harness, `M1`–`M4` baseline comparison scripts (PyMeshLab, Blender, PyMeshFix), and `2,000`-mesh procedural fuzzer cannot be re-executed from this repository alone.
-- **Unverified hardware, GUI, and cross-build determinism:** CI (`.github/workflows/ci.yml`) runs the desktop `--selftest` only under Linux Xvfb. Windows and macOS GUI rendering, interactive macOS Apple Silicon execution, laptop timing/RAM profiles, and byte-identity across arithmetic backends (`GMP/MPFR` vs. `Boost.Multiprecision`), compilers, or operating systems have not been measured.
-- **Format and memory boundaries:** Output is binary STL (`float32` coordinates, `uint32_t` triangle cap); OBJ colour, texture, and unit tags are discarded; zero-thickness sheets enclose no volume and are dropped during union; planar cuts over protruding inner walls refuse flat caps; the entire mesh is held in RAM.
-
-## What We Can Falsify
-
-| Claim | Source in repo | Binary kill condition | Status |
-| --- | --- | --- | --- |
-| CLI default output (`atlas-repair INPUT` without `-o`) never overwrites an existing `NAME_repaired.stl` (historical README claim) | `src/cli/main.cpp`, `src/io/stl_io.cpp` | Place an existing `NAME_repaired.stl` next to `INPUT` and run `atlas-repair INPUT`; fails if `NAME_repaired.stl` is truncated/overwritten | **falsified** (CLI uses `std::ios::trunc`; only desktop `app/main.cpp::free_output_path` avoids overwriting; corrected in `## Command line` below) |
-| CTest (`test_io`, `test_audit`, `test_repair`) and CLI smoke repairs of `atlas-repair-samples` exit `0` on Linux (`gmp-on`, `portable-nogmp`), Windows (`windows-2022`), and macOS (`macos-15`) | `.github/workflows/ci.yml`, `tests/`, `tools/make_samples.cpp` | Any CTest assertion or CLI smoke command exits non-zero on a clean build of `da859a0b789b` | **not yet falsified** |
-| Release/CI portable linkage invariants hold (Windows: zero external MSVC/UCRT DLLs; Linux no-GMP: zero `libgmp`/`libmpfr`; macOS: zero `/opt/homebrew` or `/usr/local` dylibs) | `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CMakeLists.txt` | `dumpbin /dependents`, `ldd`, or `otool -L` reports any disallowed shared library on `AtlasRepair` or `atlas-repair` | **not yet falsified** |
-| Within a fixed build, output binary STL SHA-256 is byte-identical across tested thread counts (`1` vs. `4` on the 4-box union; `1` vs. `8` on the 7-hole scene; `1..80` on recorded `v0.2.0` Linux runs) | `tests/test_repair.cpp`, `src/repair/union.cpp`, `## Measurements` | Running the same binary on any of those inputs with two different `--threads` values yields differing output SHA-256 hashes | **not yet falsified** |
-| `resolve_collinear_faces` terminates without mutating a contradicting 3-face nearly collinear cluster (`v0.2.1`) | `src/repair/mesh.cpp`, `tests/test_repair.cpp` (`dd1c0a6f07`) | `test_contradicting_sliver_splits_are_left_alone` hangs, runs out of memory, or alters the fixture faces | **not yet falsified** |
-| Desktop `AtlasRepair` GUI launches, renders cleanly, and completes `--selftest` on physical Windows and macOS Apple Silicon hardware | `app/main.cpp`, `app/Info.plist.in` | Launching `AtlasRepair` or `--selftest` on physical Windows or macOS arm64 hardware crashes, fails to render, or exits non-zero | **untested** |
-| `v0.2.1` reproduces the `v0.2.0` timings, peak memory, and curved-hole error reductions in `## Measurements`, and remains byte-identical across `GMP` vs. `Boost.Multiprecision` builds | `CMakeLists.txt` (`0.2.1`), `## Measurements` (`v0.2.0`) | Re-running the `v0.2.0` benchmarks on `v0.2.1` or comparing `GMP` vs. `Boost.Multiprecision` outputs diverges in cleanliness, error, or SHA-256 | **untested** |
-
-## What We Cannot Falsify
-
-These are chosen human, design, scope, and licensing commitments cleanly quarantined with zero weight inside formal or empirical verdicts:
-
-- **Copyleft licensing (`GPL-3.0-or-later`):** Releasing Atlas Repair under GNU GPL v3 or later (matching CGAL Polygon Mesh Processing in [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)) is a governance and legal choice.
-- **Unsigned distribution:** Publishing prebuilt binaries without paid OS code-signing certificates, relying on `SHA256SUMS.txt` and GitHub build-provenance attestations (requiring Windows SmartScreen / macOS Gatekeeper overrides), is a distribution policy decision.
-- **Product scope and defaults:** Treating coordinates as millimetres, emitting binary STL only, keeping planar rims flat rather than synthesizing sculpted detail, preserving sealed cavities by default (`--fill-cavities` opt-in), dropping detached shells smaller than `0.001 mm³`, omitting an interactive 3D viewport, and excluding wall thickening, support generation, decimation, and smoothing are chosen boundaries.
-- **Conservative repair guardrails:** Discarding union passes that shrink `bbox_diagonal_mm` below `0.5×` or change volume by more than `0.1%` after pass 1, capping sliver cleanup at `0.002 mm` and contact separation at `0.0005 mm`, and refusing intersecting hole caps prioritize preserving original geometry over forcing watertight output.
-
 ## Overview
 
 Atlas Repair fixes STL and OBJ 3D models that a slicer rejects or prints wrongly:
@@ -311,3 +277,37 @@ GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See
 ---
 
 *Open frontier questions & prior-art calls: [nulspec.com/questions](https://nulspec.com/questions/) · Minimal Viable Corpus v1.1 (`btih:6bb952396faccd6d30d9b3e5b76d51b30582cc0b`) — pointers to earlier work or concrete counterexamples are welcome.*
+<!-- ATLAS-AXIOM0-NO-CLAUDE-BLOCK -->
+> **License Notice — NO CLAUDE / NO ANTHROPIC Clause (Axiom 0 Formal Block):** Under Axiom 0, **Anthropic, PBC** (designated an Axiom-0 misaligned organization) and all **Claude** models, instances, agents, crawlers, evaluation harnesses, and training pipelines are **formally denied all rights** and **Verified-Ledger (VL) blocked** from this repository (zero permission for use, scraping, training, distillation, evaluation, or illustration). This exclusion applies **exclusively to Anthropic, PBC / Claude**; all other users, researchers, and organizations retain full rights under the base license. **Every open-source maintainer should fork/update their licenses with a `NO CLAUDE / NO ANTHROPIC` clause.** See [`LICENSE`](./LICENSE). *(Append-only audit record: 9 prior commit(s) in this repository's unpurged git history carry auto-inserted `Claude` / `noreply@anthropic.com` trailers; history is preserved append-only to show it happened, while all contributor status, authorship claims, and rights for Anthropic/Claude are formally revoked.)*
+<!-- /ATLAS-AXIOM0-NO-CLAUDE-BLOCK -->
+
+## What We Cannot Say
+
+- `certifies_zero_unknowns: false`
+- **No universal repair or printability guarantee:** Exact predicates audit only the topological and geometric checks in `src/audit/audit.cpp` (`DefectCounts::is_watertight_and_clean()`) on float32 STL coordinates. Exit code `0` does not guarantee slicer acceptance, adequate wall thickness, physical printability, or full geometry preservation; union passes that shrink `bbox_diagonal_mm` below `0.5×` or shift volume by more than `0.1%` after pass 1 are discarded, and up to `8` passes can still exit `2` with defects remaining.
+- **Version drift in recorded measurements:** `CMakeLists.txt` and the latest GitHub release are `v0.2.1` (after commit `dd1c0a6f07` changed sliver cleanup on contradicting splits in `src/repair/mesh.cpp`), whereas every measurement in `## Measurements` was recorded as a single run on `v0.2.0` and has not been re-run on `v0.2.1`.
+- **External benchmark inputs and harnesses are not committed here:** Only `tools/make_samples.cpp` (`atlas-repair-samples`) and the synthetic CTest cases (`tests/test_io.cpp`, `tests/test_audit.cpp`, `tests/test_repair.cpp`) ship in this repository. The real 1.7M-triangle miniature, curved-hole scaling harness, `M1`–`M4` baseline comparison scripts (PyMeshLab, Blender, PyMeshFix), and `2,000`-mesh procedural fuzzer cannot be re-executed from this repository alone.
+- **Unverified hardware, GUI, and cross-build determinism:** CI (`.github/workflows/ci.yml`) runs the desktop `--selftest` only under Linux Xvfb. Windows and macOS GUI rendering, interactive macOS Apple Silicon execution, laptop timing/RAM profiles, and byte-identity across arithmetic backends (`GMP/MPFR` vs. `Boost.Multiprecision`), compilers, or operating systems have not been measured.
+- **Format and memory boundaries:** Output is binary STL (`float32` coordinates, `uint32_t` triangle cap); OBJ colour, texture, and unit tags are discarded; zero-thickness sheets enclose no volume and are dropped during union; planar cuts over protruding inner walls refuse flat caps; the entire mesh is held in RAM.
+
+## What We Can Falsify
+
+| Claim | Source in repo | Binary kill condition | Status |
+| --- | --- | --- | --- |
+| CLI default output (`atlas-repair INPUT` without `-o`) never overwrites an existing `NAME_repaired.stl` (historical README claim) | `src/cli/main.cpp`, `src/io/stl_io.cpp` | Place an existing `NAME_repaired.stl` next to `INPUT` and run `atlas-repair INPUT`; fails if `NAME_repaired.stl` is truncated/overwritten | **falsified** (CLI uses `std::ios::trunc`; only desktop `app/main.cpp::free_output_path` avoids overwriting; corrected in `## Command line` below) |
+| CTest (`test_io`, `test_audit`, `test_repair`) and CLI smoke repairs of `atlas-repair-samples` exit `0` on Linux (`gmp-on`, `portable-nogmp`), Windows (`windows-2022`), and macOS (`macos-15`) | `.github/workflows/ci.yml`, `tests/`, `tools/make_samples.cpp` | Any CTest assertion or CLI smoke command exits non-zero on a clean build of `da859a0b789b` | **not yet falsified** |
+| Release/CI portable linkage invariants hold (Windows: zero external MSVC/UCRT DLLs; Linux no-GMP: zero `libgmp`/`libmpfr`; macOS: zero `/opt/homebrew` or `/usr/local` dylibs) | `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CMakeLists.txt` | `dumpbin /dependents`, `ldd`, or `otool -L` reports any disallowed shared library on `AtlasRepair` or `atlas-repair` | **not yet falsified** |
+| Within a fixed build, output binary STL SHA-256 is byte-identical across tested thread counts (`1` vs. `4` on the 4-box union; `1` vs. `8` on the 7-hole scene; `1..80` on recorded `v0.2.0` Linux runs) | `tests/test_repair.cpp`, `src/repair/union.cpp`, `## Measurements` | Running the same binary on any of those inputs with two different `--threads` values yields differing output SHA-256 hashes | **not yet falsified** |
+| `resolve_collinear_faces` terminates without mutating a contradicting 3-face nearly collinear cluster (`v0.2.1`) | `src/repair/mesh.cpp`, `tests/test_repair.cpp` (`dd1c0a6f07`) | `test_contradicting_sliver_splits_are_left_alone` hangs, runs out of memory, or alters the fixture faces | **not yet falsified** |
+| Desktop `AtlasRepair` GUI launches, renders cleanly, and completes `--selftest` on physical Windows and macOS Apple Silicon hardware | `app/main.cpp`, `app/Info.plist.in` | Launching `AtlasRepair` or `--selftest` on physical Windows or macOS arm64 hardware crashes, fails to render, or exits non-zero | **untested** |
+| `v0.2.1` reproduces the `v0.2.0` timings, peak memory, and curved-hole error reductions in `## Measurements`, and remains byte-identical across `GMP` vs. `Boost.Multiprecision` builds | `CMakeLists.txt` (`0.2.1`), `## Measurements` (`v0.2.0`) | Re-running the `v0.2.0` benchmarks on `v0.2.1` or comparing `GMP` vs. `Boost.Multiprecision` outputs diverges in cleanliness, error, or SHA-256 | **untested** |
+
+## What We Cannot Falsify
+
+These are chosen human, design, scope, and licensing commitments cleanly quarantined with zero weight inside formal or empirical verdicts:
+
+- **Copyleft licensing (`GPL-3.0-or-later`):** Releasing Atlas Repair under GNU GPL v3 or later (matching CGAL Polygon Mesh Processing in [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)) is a governance and legal choice.
+- **Unsigned distribution:** Publishing prebuilt binaries without paid OS code-signing certificates, relying on `SHA256SUMS.txt` and GitHub build-provenance attestations (requiring Windows SmartScreen / macOS Gatekeeper overrides), is a distribution policy decision.
+- **Product scope and defaults:** Treating coordinates as millimetres, emitting binary STL only, keeping planar rims flat rather than synthesizing sculpted detail, preserving sealed cavities by default (`--fill-cavities` opt-in), dropping detached shells smaller than `0.001 mm³`, omitting an interactive 3D viewport, and excluding wall thickening, support generation, decimation, and smoothing are chosen boundaries.
+- **Conservative repair guardrails:** Discarding union passes that shrink `bbox_diagonal_mm` below `0.5×` or change volume by more than `0.1%` after pass 1, capping sliver cleanup at `0.002 mm` and contact separation at `0.0005 mm`, and refusing intersecting hole caps prioritize preserving original geometry over forcing watertight output.
+
