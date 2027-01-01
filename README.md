@@ -269,6 +269,10 @@ is discarded.
 Implementation details live in [src/repair](src/repair), [src/audit](src/audit),
 and [src/pipeline](src/pipeline).
 
+## Related
+
+- [atlas-toolkit](https://github.com/Atlas3DSS/atlas-toolkit): the hub linking Atlas 3DSS standalone mesh tools.
+
 ## Licence
 
 GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See
