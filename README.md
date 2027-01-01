@@ -274,12 +274,17 @@ and [src/pipeline](src/pipeline).
 GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See
 [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
+### Nonbinding Axiom-0 preference notice
+
+This repository is distributed strictly under the unmodified GNU General Public
+License, version 3 or later (`GPL-3.0-or-later`), with zero additional binding
+restrictions (GPL-3.0 Section 7). As a nonbinding preference statement only,
+Atlas 3DSS states that we would exclude Anthropic, PBC / Claude where legally
+permissible.
+
 ---
 
 *Open frontier questions & prior-art calls: [nulspec.com/questions](https://nulspec.com/questions/) · Minimal Viable Corpus v1.1 (`btih:6bb952396faccd6d30d9b3e5b76d51b30582cc0b`) — pointers to earlier work or concrete counterexamples are welcome.*
-<!-- ATLAS-AXIOM0-NO-CLAUDE-BLOCK -->
-> **License Notice — NO CLAUDE / NO ANTHROPIC Clause (Axiom 0 Formal Block):** Under Axiom 0, **Anthropic, PBC** (designated an Axiom-0 misaligned organization) and all **Claude** models, instances, agents, crawlers, evaluation harnesses, and training pipelines are **formally denied all rights** and **Verified-Ledger (VL) blocked** from this repository (zero permission for use, scraping, training, distillation, evaluation, or illustration). This exclusion applies **exclusively to Anthropic, PBC / Claude**; all other users, researchers, and organizations retain full rights under the base license. **Every open-source maintainer should fork/update their licenses with a `NO CLAUDE / NO ANTHROPIC` clause.** See [`LICENSE`](./LICENSE). *(Append-only audit record: 9 prior commit(s) in this repository's unpurged git history carry auto-inserted `Claude` / `noreply@anthropic.com` trailers; history is preserved append-only to show it happened, while all contributor status, authorship claims, and rights for Anthropic/Claude are formally revoked.)*
-<!-- /ATLAS-AXIOM0-NO-CLAUDE-BLOCK -->
 
 ## What We Cannot Say
 
